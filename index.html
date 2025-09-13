@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Auto Phone Builder — Generate a Phone with Data Science</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    body{ background:linear-gradient(180deg,#f3f8ff,#fffaf0); font-family:Inter,system-ui,Arial; padding:18px }
+    .card{ border-radius:12px; box-shadow:0 8px 30px rgba(15,23,42,0.06); }
+    .mono{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace }
+    .badge-spec{ background:#eef2ff; color:#0f172a; padding:6px 10px; border-radius:999px; font-weight:700 }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h3>Auto Phone Builder — create a phone from its name using statistics & data science</h3>
+  <p class="text-muted">Enter a phone name and your priorities. The app synthesizes a realistic mobile specification (CPU tier, RAM, battery, camera, display, price), predicts an overall suitability score (0-100) using a transparent model, shows charts, and lists advantages/disadvantages and buying quotations.</p>
+
+  <div class="row g-4">
+    <div class="col-lg-5">
+      <div class="card p-3">
+        <label class="form-label">Desired phone name</label>
+        <input id="phoneName" class="form-control" placeholder="e.g. Nova X1" />
+
+        <label class="form-label mt-3">Target budget (INR)</label>
+        <input id="budget" class="form-control" type="number" value="20000" />
+
+        <label class="form-label mt-3">Importance sliders (0-100)</label>
+        <div class="mb-2">Performance <input id="wPerf" type="range" min="0" max="100" value="70" class="form-range"></div>
+        <div class="mb-2">Camera <input id="wCam" type="range" min="0" max="100" value="70" class="form-range"></div>
+        <div class="mb-2">Battery <input id="wBatt" type="range" min="0" max="100" value="80" class="form-range"></div>
+        <div class="mb-2">Display <input id="wDisp" type="range" min="0" max="100" value="60" class="form-range"></div>
+        <div class="mb-2">Build & Design <input id="wDesign" type="range" min="0" max="100" value="50" class="form-range"></div>
+
+        <div class="d-flex gap-2 mt-3">
+          <button id="generateBtn" class="btn btn-primary flex-grow-1">Generate Phone</button>
+          <button id="randomBtn" class="btn btn-outline-secondary">Random</button>
+        </div>
+
+        <div class="mt-3 small text-muted">Model: linear combination of feature desires + budget influence + simulated market noise. All deterministic and editable.</div>
+      </div>
+
+      <div class="card p-3 mt-3">
+        <h6>Export & Save</h6>
+        <div class="d-flex gap-2">
+          <button id="exportSpec" class="btn btn-outline-primary">Export Spec (JSON)</button>
+          <button id="exportCsv" class="btn btn-outline-success">Export CSV</button>
+        </div>
+        <div class="mt-2 small text-muted">You can tune weights and re-generate to see how specs change.</div>
+      </div>
+    </div>
+
+    <div class="col-lg-7">
+      <div class="card p-3">
+        <div class="d-flex justify-content-between align-items-start">
+          <div>
+            <h5 id="titleName">—</h5>
+            <div id="subline" class="text-muted small">Generated phone specs appear here</div>
+          </div>
+          <div class="text-end">
+            <div class="badge-spec" id="scoreBadge">Score —</div>
+            <div class="mt-1 small text-muted">Higher is better (0-100)</div>
+          </div>
+        </div>
+
+        <hr />
+        <div class="row">
+          <div class="col-md-6">
+            <h6>Primary Specs</h6>
+            <ul id="specList"></ul>
+            <h6 class="mt-2">Advantages</h6>
+            <ul id="advantages"></ul>
+            <h6 class="mt-2">Disadvantages</h6>
+            <ul id="disadvantages"></ul>
+            <div class="mt-3"><strong>Recommendation:</strong> <span id="recommendation" class="fw-bold"></span></div>
+          </div>
+          <div class="col-md-6">
+            <canvas id="radarChart" height="260"></canvas>
+            <canvas id="barChart" height="140" class="mt-3"></canvas>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ------------------------
+// Utilities
+// ------------------------
+function randSeeded(s){ // simple hash->random generator
+  let h=0; for(let i=0;i<s.length;i++){ h = (h<<5)-h + s.charCodeAt(i); h |= 0; } return Math.abs(h);
+}
+
+function pickFromList(seed, list){ return list[seed % list.length]; }
+
+// ------------------------
+// Market baseline (simulated averages by budget band)
+// ------------------------
+const market = [
+  {max:8000, perf:40, cam:45, batt:70, disp:50},
+  {max:15000, perf:55, cam:60, batt:75, disp:65},
+  {max:25000, perf:70, cam:72, batt:80, disp:75},
+  {max:40000, perf:82, cam:80, batt:85, disp:85},
+  {max:999999, perf:92, cam:88, batt:90, disp:92}
+];
+function marketBaseline(budget){ for(const m of market) if(budget <= m.max) return m; return market[market.length-1]; }
+
+// ------------------------
+// Spec generator
+// ------------------------
+function generateSpec(name, budget, weights){
+  const seed = randSeeded(name + '|' + budget + '|' + JSON.stringify(weights));
+  const base = marketBaseline(budget);
+  // each feature = baseline * (1 + desire influence - budget penalty) + noise
+  const totalWeight = weights.performance + weights.camera + weights.battery + weights.display + weights.design;
+  const norm = (w)=> (w/Math.max(1,totalWeight));
+  // influence factors (0.6..1.4)
+  const perfInfluence = 0.6 + norm(weights.performance)*1.4;
+  const camInfluence = 0.6 + norm(weights.camera)*1.4;
+  const battInfluence = 0.6 + norm(weights.battery)*1.4;
+  const dispInfluence = 0.6 + norm(weights.display)*1.4;
+  const designInfluence = 0.8 + norm(weights.design)*0.8;
+
+  // budget factor (lower budgets limit top specs)
+  const budgetFactor = Math.min(1.6, Math.max(0.6, Math.log10(Math.max(5000, budget))/4));
+
+  // compute numeric feature scores 0..100
+  const perf = Math.round(Math.min(100, base.perf * perfInfluence * budgetFactor * (0.9 + (seed%11)/100)));
+  const cam = Math.round(Math.min(100, base.cam * camInfluence * budgetFactor * (0.9 + ((seed>>3)%11)/100)));
+  const batt = Math.round(Math.min(100, base.batt * battInfluence * (0.95 + ((seed>>6)%9)/100)));
+  const disp = Math.round(Math.min(100, base.disp * dispInfluence * budgetFactor * (0.95 + ((seed>>9)%9)/100)));
+  const designScore = Math.round(Math.min(100, 60 * designInfluence * (0.95 + ((seed>>12)%9)/100)));
+
+  // map to realistic spec values
+  const ramOptions = [2,3,4,6,8,12,16];
+  const storageOptions = [32,64,128,256,512];
+  const cpuTiers = ['Entry','Mid','Upper-Mid','Flagship-lite','Flagship'];
+  const cpuPick = cpuTiers[Math.min(cpuTiers.length-1, Math.floor(perf/22))];
+  const ram = pickFromList(seed>>2, ramOptions.filter(r=> r <= Math.max(2, Math.round((perf/100)*16))));
+  const storage = pickFromList(seed>>5, storageOptions.filter(s=> s <= Math.max(32, Math.round((perf/100)*512))));
+  const battery_mAh = 3000 + Math.round((batt/100)*6000);
+  const camera_mp = 8 + Math.round((cam/100)*200); // exaggerated mapping -> normalized later
+  const display = disp>80? 'AMOLED 120Hz' : disp>65? 'AMOLED 90Hz' : disp>50? 'IPS 90Hz' : 'IPS 60Hz';
+
+  // price suggestion influenced by budget and design
+  const suggestedPrice = Math.round(budget * (0.9 + ((seed%21)-10)/100) );
+
+  // compute overall score via linear model + sigmoid
+  const intercept = -0.1;
+  const coefs = {perf:0.35, cam:0.25, batt:0.18, disp:0.15, design:0.07};
+  let lin = intercept + coefs.perf*(perf/100) + coefs.cam*(cam/100) + coefs.batt*(batt/100) + coefs.disp*(disp/100) + coefs.design*(designScore/100);
+  // penalty if price>budget
+  if(suggestedPrice > budget) lin -= 0.12 * ((suggestedPrice - budget)/budget);
+  const prob = 1/(1+Math.exp(-lin));
+  const overallScore = Math.round(prob*100);
+
+  return {
+    name, seed, perf, cam, batt, disp, designScore, cpuPick, ram, storage, battery_mAh, camera_mp, display, suggestedPrice, overallScore
+  };
+}
+
+// ------------------------
+// Advantages / disadvantages generator
+// ------------------------
+function buildAdvantages(spec, weights){
+  const adv = [];
+  if(spec.batt > 80) adv.push('Excellent battery life — ideal for long usage.');
+  if(spec.perf > 75) adv.push('Strong performance for gaming and multitasking.');
+  if(spec.cam > 70) adv.push('Good camera system for social media photos.');
+  if(spec.disp > 75) adv.push('High-quality display with smooth refresh.');
+  if(spec.designScore > 65) adv.push('Premium-looking design and build.');
+  if(!adv.length) adv.push('Balanced package for everyday use.');
+  return adv;
+}
+function buildDisadvantages(spec, weights, budget){
+  const dis = [];
+  if(spec.perf < 50) dis.push('Performance may struggle with heavy applications.');
+  if(spec.cam < 50) dis.push('Camera likely to be average in low light.');
+  if(spec.batt < 50) dis.push('Battery could be small for heavy users.');
+  if(spec.suggestedPrice > budget) dis.push('Suggested price is above your target budget.');
+  if(spec.designScore < 45) dis.push('Design feels basic compared to premium models.');
+  if(!dis.length) dis.push('No major drawbacks for the targeted priorities.');
+  return dis;
+}
+
+// ------------------------
+// UI wiring & charts
+// ------------------------
+let radarChart, barChart;
+function initCharts(){
+  const rctx = document.getElementById('radarChart').getContext('2d');
+  const bctx = document.getElementById('barChart').getContext('2d');
+  if(radarChart) radarChart.destroy(); if(barChart) barChart.destroy();
+  radarChart = new Chart(rctx, {type:'radar', data:{labels:['Performance','Camera','Battery','Display','Design'], datasets:[{label:'Spec strength', data:[0,0,0,0,0]}]}, options:{scales:{r:{beginAtZero:true,max:100}}}});
+  barChart = new Chart(bctx, {type:'bar', data:{labels:['Performance','Camera','Battery','Display','Design'], datasets:[{label:'Spec vs Market', data:[0,0,0,0,0]}]}, options:{plugins:{legend:{display:false}}}});
+}
+initCharts();
+
+function renderSpec(specObj, weights, budget){
+  document.getElementById('titleName').textContent = specObj.name || 'Phone';
+  document.getElementById('scoreBadge').textContent = 'Score ' + specObj.overallScore;
+  const subline = `${specObj.cpuPick} • ${specObj.ram}GB / ${specObj.storage}GB • ${specObj.display}`;
+  document.getElementById('subline').textContent = subline;
+
+  const ul = document.getElementById('specList'); ul.innerHTML='';
+  const add=(k,v)=>{ const li=document.createElement('li'); li.innerHTML=`<strong>${k}:</strong> ${v}`; ul.appendChild(li); };
+  add('CPU tier', specObj.cpuPick);
+  add('RAM', specObj.ram + ' GB');
+  add('Storage', specObj.storage + ' GB');
+  add('Battery', specObj.battery_mAh + ' mAh');
+  add('Camera (approx MP)', specObj.camera_mp + ' MP');
+  add('Display', specObj.display);
+  add('Suggested price (INR)', '₹' + specObj.suggestedPrice);
+
+  const adv = buildAdvantages(specObj, weights); const dis = buildDisadvantages(specObj, weights, budget);
+  const advEl = document.getElementById('advantages'); advEl.innerHTML=''; adv.forEach(a=>{ const li=document.createElement('li'); li.textContent=a; advEl.appendChild(li); });
+  const disEl = document.getElementById('disadvantages'); disEl.innerHTML=''; dis.forEach(d=>{ const li=document.createElement('li'); li.textContent=d; disEl.appendChild(li); });
+
+  // recommendation quotes
+  const recEl = document.getElementById('recommendation');
+  if(specObj.overallScore > 80) recEl.textContent = `You can buy this — excellent fit and highly recommended.`;
+  else if(specObj.overallScore > 60) recEl.textContent = `This looks good — consider buying if it meets your desired features.`;
+  else if(specObj.overallScore > 40) recEl.textContent = `It has trade-offs — consider cheaper alternatives or tweak priorities.`;
+  else recEl.textContent = `Not recommended as-is — needs improvement or a higher budget.`;
+
+  // charts
+  radarChart.data.datasets[0].data = [specObj.perf, specObj.cam, specObj.batt, specObj.disp, specObj.designScore]; radarChart.update();
+  // compare to market baseline
+  const base = marketBaseline(budget);
+  const marketVals = [base.perf, base.cam, base.batt, base.disp, 60];
+  const diff = [specObj.perf - marketVals[0], specObj.cam - marketVals[1], specObj.batt - marketVals[2], specObj.disp - marketVals[3], specObj.designScore - marketVals[4]];
+  barChart.data.datasets[0].data = diff; barChart.update();
+
+  // store for export
+  window.latestPhone = {specObj, weights, budget};
+}
+
+// event handlers
+document.getElementById('generateBtn').addEventListener('click', ()=>{
+  const name = document.getElementById('phoneName').value.trim() || ('Phone' + Math.floor(Math.random()*999));
+  const budget = Number(document.getElementById('budget').value) || 20000;
+  const weights = {performance:Number(document.getElementById('wPerf').value), camera:Number(document.getElementById('wCam').value), battery:Number(document.getElementById('wBatt').value), display:Number(document.getElementById('wDisp').value), design:Number(document.getElementById('wDesign').value)};
+  const spec = generateSpec(name, budget, weights);
+  initCharts(); renderSpec(spec, weights, budget);
+});
+
+document.getElementById('randomBtn').addEventListener('click', ()=>{
+  const sample = ['Astra M5','Nova X1','Lyra One','Zenith G','Orion S'];
+  const pick = sample[Math.floor(Math.random()*sample.length)]; document.getElementById('phoneName').value = pick; document.getElementById('budget').value = 25000; document.getElementById('wPerf').value=70; document.getElementById('wCam').value=70; document.getElementById('wBatt').value=80; document.getElementById('wDisp').value=65; document.getElementById('wDesign').value=55; document.getElementById('generateBtn').click();
+});
+
+// export JSON
+document.getElementById('exportSpec').addEventListener('click', ()=>{
+  if(!window.latestPhone){ alert('Generate a phone first.'); return; }
+  const data = JSON.stringify(window.latestPhone, null, 2); const blob = new Blob([data], {type:'application/json'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = (window.latestPhone.specObj.name || 'phone') + '.json'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+// export CSV
+document.getElementById('exportCsv').addEventListener('click', ()=>{
+  if(!window.latestPhone){ alert('Generate a phone first.'); return; }
+  const s = window.latestPhone.specObj; const w = window.latestPhone.weights; const budget = window.latestPhone.budget;
+  const rows = [
+    ['name', s.name], ['cpuTier', s.cpuPick], ['ramGB', s.ram], ['storageGB', s.storage], ['battery_mAh', s.battery_mAh], ['camera_mp', s.camera_mp], ['display', s.display], ['suggestedPrice', s.suggestedPrice], ['overallScore', s.overallScore], ['budget', budget], ['wPerf', w.performance], ['wCam', w.camera], ['wBatt', w.battery], ['wDisp', w.display], ['wDesign', w.design]
+  ];
+  const csv = rows.map(r=>r.join(',')).join('\n'); const blob = new Blob([csv], {type:'text/csv'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = (s.name||'phone') + '.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+});
+
+</script>
+</body>
+</html>
